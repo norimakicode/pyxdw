@@ -1137,7 +1137,8 @@ class XdwPage:
     def rotation_support(self) -> str:
         """How :meth:`XdwWriter.rotate_page` treats this page (see ROTATION_* constants).
 
-        (8|9)+2 scans and type-4 application pages, and (since the 2026-10-19
+        (8|9)+2 scans with the observed unique kind-4 descriptor anchor,
+        type-4 application pages, and (since the 2026-10-19
         oracle) (11,7) MRC, (9,7) scans, (5,7) JPEG, (10,7) and inline-EMF pages:
         verified against official rotations. Embedded-font pages and anything
         else are refused (the official API also refuses pages with electronic seals).
@@ -1151,10 +1152,25 @@ class XdwPage:
             # OCR scan; oracle C7/C8) and redraws the annotations it can rotate;
             # other annotated pages are refused here too.
             return ROTATION_UNSUPPORTED
-        if types in {(8, 2), (9, 2)} or (len(types) >= 2 and types[0] == 4 and types[-1] == 7
-                                          and None not in types):   # embedded fonts: see below
+        if types in {(8, 2), (9, 2)}:
+            return (ROTATION_VERIFIED if self._scan_rotation_anchor_supported
+                    else ROTATION_UNSUPPORTED)
+        if (len(types) >= 2 and types[0] == 4 and types[-1] == 7
+                and None not in types):   # embedded fonts: see below
             return ROTATION_VERIFIED
         return ROTATION_UNSUPPORTED
+
+    @property
+    def _scan_rotation_anchor_supported(self) -> bool:
+        """Whether this scan has the unique kind-4 anchor in the API oracle.
+
+        A routine multifunction-device FAX can have the same (8/9, 2) resource
+        layout but a different kind-4 record. Matching resource types alone
+        must not label that rotation path verified.
+        """
+
+        anchor = b"\x9f\x8f\x51\x03\x02\x00\xc8"
+        return len(self._metadata_records) >= 3 and self._metadata_records[2].count(anchor) == 1
 
     @cached_property
     def _annotations_rotate(self) -> bool:
@@ -2267,18 +2283,34 @@ class XdwReader:
         protection = inspect_protection(self._data)
         if protection and protection.kind == 'PASSWORD' and protection.resource_tag != 0x64:
             raise XdwProtectedDocumentError('DocuWorks protected resource layout (DWSPswd) is not supported; decryption is unavailable', protection)
+        primary_error = None
         try:
             directories = _find_directories(self._data)
-            legacy_layout = False
-        except XdwFormatError:
-            directories = _find_legacy_directories(self._data)
-            if not directories:
-                raise
-            legacy_layout = True
+        except XdwFormatError as exc:
+            directories = ()
+            primary_error = exc
+        legacy_directories = _find_legacy_directories(self._data)
+        if directories:
+            # Tag-0x65 records can also occur in older embedded history before
+            # a later tag-0x68 generation. Treat only later legacy directories as
+            # continuations of the primary directory stream.
+            first_primary_end = min(item.end_offset for item in directories)
+            legacy_directories = tuple(
+                item for item in legacy_directories
+                if item.offset >= first_primary_end
+            )
+        directories = tuple(
+            sorted((*directories, *legacy_directories), key=lambda item: item.offset)
+        )
+        if not directories:
+            if primary_error is not None:
+                raise primary_error
+            raise XdwFormatError("no XDW resource directory found")
 
         generations = []
         previous_offsets: tuple[int, ...] = ()
         for index, directory in enumerate(directories):
+            legacy_layout = directory.tag == 0x65
             offsets = _directory_offsets(self._data, directory)
             resources = tuple(
                 XdwResource.from_field(
@@ -2505,8 +2537,13 @@ class XdwReader:
             if not body.startswith(b'\x80\x01\x02\x62\x02\x10\x00'):
                 continue
             values = {tag: body[pos:end] for tag, _, pos, end in ber_fields(body)}
-            if values.get(b'\x83') != b'\x01\x01' or not all(
-                    tag in values for tag in (b'\x9f\x8f\x51', b'\x9f\x8f\x52')):
+            if (
+                values.get(b'\x83') not in (b'\x01\x01', b'\x01\x02')
+                or not all(
+                    tag in values
+                    for tag in (b'\x9f\x8f\x51', b'\x9f\x8f\x52')
+                )
+            ):
                 raise XdwUnsupportedFeatureError('unobserved original-data encoding')
             name = values[b'\x9f\x8f\x52'].rstrip(b'\0').decode('cp932')
             result.append(XdwOriginalData(name, values[b'\x9f\x8f\x51']))

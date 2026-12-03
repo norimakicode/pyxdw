@@ -2,6 +2,7 @@
 
 from .errors import (
     XdwError,
+    XdwIndexError,
     XdwNotXdwError,
     XdwProtectedDocumentError,
     XdwFormatError,
@@ -52,6 +53,7 @@ from .experimental import (
 
 __all__ = [
     "XdwError",
+    "XdwIndexError",
     "XdwVerificationError",
     "XdwNotXdwError",
     "XdwProtectedDocumentError",

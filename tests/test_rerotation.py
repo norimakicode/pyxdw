@@ -9,6 +9,7 @@ from pyxdw import XdwUnsupportedFeatureError
 from pyxdw import annotation_text as at
 from pyxdw.annotation_templates import TEXT_ANNOTATION
 from pyxdw.tlv import decode_field
+from pyxdw.emf import extract_emf_text
 
 PAGE = (20997, 29701)
 
@@ -101,11 +102,13 @@ class RerotationTest(unittest.TestCase):
         with self.assertRaises(XdwUnsupportedFeatureError):
             rotate(broken, 270)
 
-    def test_rotated_text_still_cannot_be_edited(self):
+    def test_verified_rotated_text_can_be_edited(self):
         for first, second in ((180, 90), (180, 270), (270, 270)):      # totals 270, 90, 180
             with self.subTest(first=first, second=second):
-                with self.assertRaises(XdwUnsupportedFeatureError):
-                    at.rewrite_text_annotation(rotate(rotate(TEXT_ANNOTATION, first), second), "x")
+                turned = rotate(rotate(TEXT_ANNOTATION, first), second)
+                edited = at.rewrite_text_annotation(turned, "x")
+                self.assertEqual(angle(edited), angle(turned))
+                self.assertEqual(extract_emf_text(appearance(edited)[1]), "x")
         # Turned back to 0 degrees without a shifted window, the text is editable again.
         at.rewrite_text_annotation(rotate(rotate(TEXT_ANNOTATION, 180), 180), "x")
 

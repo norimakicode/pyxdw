@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyxdw"
-version = "0.4.0"
+version = "0.5.0"
 description = "Pure Python reader and writer for DocuWorks XDW documents (unofficial)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+# Only the opt-in CLI pixel rotation path uses Pillow; the library has no dependencies.
+image = ["Pillow>=10"]
 # Independent pixel checks in the tests (preview orientation, MRC composite).
 test = ["Pillow>=10"]
 

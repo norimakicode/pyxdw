@@ -27,10 +27,17 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import BinaryIO
 
-from .errors import XdwFormatError, XdwUnsupportedFeatureError, XdwVerificationError
+from .errors import (
+    XdwFormatError,
+    XdwIndexError,
+    XdwUnsupportedFeatureError,
+    XdwUnsupportedLayoutError,
+    XdwVerificationError,
+)
 from .limits import budget_of
 from .lzh import compress_lzh
 from .metadata import rotate_page_metadata
+from .output import atomic_write_bytes
 from .reader import XdwPage, XdwReader
 from .page_metadata import (
     ber_fields,
@@ -58,6 +65,28 @@ def _check_edit_supported(reader: XdwReader) -> None:
     metadata = reader.current_generation.metadata
     if metadata is not None and len(page_blocks(metadata, reader.page_count)[2]) != 3:
         raise XdwUnsupportedFeatureError('editing documents with original-data trailers is not verified')
+
+
+def _check_annotation_removal_supported(reader: XdwReader) -> None:
+    """Allow annotation removal with only original-data records we can read."""
+    metadata = reader.current_generation.metadata
+    if metadata is None:
+        return
+    trailer = page_blocks(metadata, reader.page_count)[2]
+    if len(trailer) == 3:
+        return
+    error = "editing documents with original-data trailers is not verified"
+    try:
+        originals = reader.original_data
+    except (XdwFormatError, XdwUnsupportedFeatureError, XdwUnsupportedLayoutError, UnicodeError):
+        raise XdwUnsupportedFeatureError(error) from None
+    if len(trailer) != len(originals) + 3:
+        raise XdwUnsupportedFeatureError(error)
+    final = trailer[-1]
+    outer = decode_field(final, 0, len(final))
+    body = final[outer.value_offset:outer.end_offset]
+    if not body.startswith(b"\x80\x01\x01\x62\x02\x13\x05"):
+        raise XdwUnsupportedFeatureError(error)
 
 
 def _fresh_resource_identifier(
@@ -174,8 +203,24 @@ def _validated_indices(
     if not allow_duplicates and len(set(indices)) != len(indices):
         raise ValueError("duplicate page indices are not supported")
     if any(index < 0 or index >= reader.page_count for index in indices):
-        raise IndexError("page index out of range")
+        raise XdwIndexError("page index out of range")
     return indices
+
+
+def _validated_annotation_index(page: XdwPage, annotation_index: int) -> int:
+    if isinstance(annotation_index, bool) or not isinstance(annotation_index, int):
+        raise TypeError("annotation index must be an integer")
+    if annotation_index < 0 or annotation_index >= len(page.annotations):
+        raise XdwIndexError("annotation index out of range")
+    return annotation_index
+
+
+def _validated_coordinate(value: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if not -(2**31) <= value <= 2**31 - 1:
+        raise ValueError(f"{name} must fit a signed 32-bit coordinate")
+    return value
 
 
 def select_pages_bytes(reader: XdwReader, page_indices: Sequence[int]) -> bytes:
@@ -240,11 +285,10 @@ def select_pages_bytes(reader: XdwReader, page_indices: Sequence[int]) -> bytes:
 
 def remove_annotation_bytes(reader: XdwReader, page_index: int, annotation_index: int) -> bytes:
     """Remove one annotation metadata group while preserving page resources."""
-    _check_edit_supported(reader)
+    _check_annotation_removal_supported(reader)
     _validated_indices(reader, (page_index,), allow_empty=False)
     page = reader.pages[page_index]
-    if annotation_index < 0 or annotation_index >= len(page.annotations):
-        raise IndexError("annotation index out of range")
+    annotation_index = _validated_annotation_index(page, annotation_index)
     generation = reader.current_generation
     if generation.metadata is None:
         raise XdwUnsupportedFeatureError("current generation has no decoded tag 0x63")
@@ -294,9 +338,10 @@ def move_annotation_bytes(
     """
     _check_edit_supported(reader)
     _validated_indices(reader, (page_index,), allow_empty=False)
+    _validated_coordinate(x, "x")
+    _validated_coordinate(y, "y")
     page = reader.pages[page_index]
-    if annotation_index < 0 or annotation_index >= len(page.annotations):
-        raise IndexError("annotation index out of range")
+    annotation_index = _validated_annotation_index(page, annotation_index)
     generation = reader.current_generation
     if generation.metadata is None:
         raise XdwUnsupportedFeatureError("current generation has no decoded tag 0x63")
@@ -371,11 +416,12 @@ def set_annotation_text_bytes(
     :mod:`pyxdw.annotation_text`.
     """
     from .annotation_text import rewrite_text_annotation
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
     _check_edit_supported(reader)
     _validated_indices(reader, (page_index,), allow_empty=False)
     page = reader.pages[page_index]
-    if annotation_index < 0 or annotation_index >= len(page.annotations):
-        raise IndexError("annotation index out of range")
+    annotation_index = _validated_annotation_index(page, annotation_index)
     generation = reader.current_generation
     if generation.metadata is None:
         raise XdwUnsupportedFeatureError("current generation has no decoded tag 0x63")
@@ -410,8 +456,12 @@ def add_text_annotation_bytes(
     ``unicode=True`` stores the text as UTF-16 like the W API does.
     """
     from .annotation_text import new_text_annotation
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
     _check_edit_supported(reader)
     _validated_indices(reader, (page_index,), allow_empty=False)
+    _validated_coordinate(x, "x")
+    _validated_coordinate(y, "y")
     generation = reader.current_generation
     if generation.metadata is None:
         raise XdwUnsupportedFeatureError("current generation has no decoded tag 0x63")
@@ -447,6 +497,8 @@ def add_shape_annotation_bytes(reader: XdwReader, page_index: int, kind: str, x:
         raise ValueError(f"kind must be one of {sorted(templates)}")
     _check_edit_supported(reader)
     _validated_indices(reader, (page_index,), allow_empty=False)
+    _validated_coordinate(x, "x")
+    _validated_coordinate(y, "y")
     generation = reader.current_generation
     if generation.metadata is None:
         raise XdwUnsupportedFeatureError("current generation has no decoded tag 0x63")
@@ -479,7 +531,7 @@ def add_shape_annotation_bytes(reader: XdwReader, page_index: int, kind: str, x:
 def _validate_preserved_pages(expected, result):
     """Never return an output that drops or reassigns a page's resources."""
     if len(expected) != len(result.pages):
-        raise XdwUnsupportedFeatureError("edited page count changed unexpectedly")
+        raise XdwVerificationError("edited page count changed unexpectedly")
     for before, after in zip(expected, result.pages):
         for name in ("resources", "auxiliary_resources"):
             old = [
@@ -493,7 +545,7 @@ def _validate_preserved_pages(expected, result):
             # order; the page still owns exactly the same envelopes.
             if old != new and not (any(r.is_jpeg for r in getattr(before, name))
                                    and sorted(old, key=repr) == sorted(new, key=repr)):
-                raise XdwUnsupportedFeatureError(
+                raise XdwVerificationError(
                     f"editing did not preserve page {name}"
                 )
 
@@ -639,7 +691,7 @@ def rotate_page_bytes(reader: XdwReader, page_index: int, degrees: int) -> bytes
     if isinstance(page_index, bool) or not isinstance(page_index, int):
         raise TypeError("page index must be an integer")
     if page_index < 0 or page_index >= reader.page_count:
-        raise IndexError("page index out of range")
+        raise XdwIndexError("page index out of range")
     if degrees not in {90, 180, 270}:
         raise ValueError("degrees must be one of 90, 180, or 270")
     page = reader.pages[page_index]
@@ -647,6 +699,11 @@ def rotate_page_bytes(reader: XdwReader, page_index: int, degrees: int) -> bytes
     is_scan = page_types in {(8, 2), (9, 2)}
     is_application = len(page_types) >= 2 and page_types[0] == 4 and page_types[-1] == 7
     is_color = page_types == (10, 7)
+    if is_scan and not page._scan_rotation_anchor_supported:
+        raise XdwUnsupportedFeatureError(
+            f"page {page_index + 1} has an unverified FAX rotation layout "
+            "(kind-4 descriptor anchor is absent or ambiguous)"
+        )
     if page.rotation_support == "unsupported":
         raise XdwUnsupportedFeatureError(
             "rotation is implemented only for observed scan, EMF or type-10 pages "
@@ -865,7 +922,7 @@ def merge_documents_bytes(
 
     # A mixed scan/application merge uses the application document's compact
     # root/trailer records as the output envelope.  This is the layout observed
-    # in ``testdata/oracle-outputs/oracle-output/merge_external.xdw``; scan-only merges retain the first
+    # in the official mixed-document merge comparison; scan-only merges retain the first
     # source envelope because no alternate root has been established.
     template = next(
         (source for source in sources if _has_application_page(source)),
@@ -1352,7 +1409,7 @@ class XdwWriter:
                 "only pages from the current directory generation are writable"
             )
         if page.index < 0 or page.index >= candidate.page_count:
-            raise ValueError("page index does not exist in its source")
+            raise XdwIndexError("page index does not exist in its source")
         expected = tuple(
             resource.offset for resource in candidate.pages[page.index].resources
         )
@@ -1518,7 +1575,7 @@ class XdwWriter:
 
         landed = self._normalized_insertion_index(index, len(self._page_indices))
         if self._same_source(self._reader, source):
-            self._page_indices.insert(index, page_index)
+            self._page_indices.insert(landed, page_index)
             self._apply_requested_rotation(page, landed)
             return self.pages[landed]
 
@@ -1529,7 +1586,7 @@ class XdwWriter:
         merged = XdwReader(merge_documents_bytes((base, addition)), limits=base.limits)
         external_index = base.page_count
         order = list(range(base.page_count))
-        order.insert(index, external_index)
+        order.insert(landed, external_index)
         self._reader = merged
         self._page_indices = order
         self._apply_requested_rotation(page, landed)
@@ -1548,6 +1605,8 @@ class XdwWriter:
             raise TypeError("page must be an XdwPage or integer index")
         else:
             writer_index = page_or_index
+        if writer_index < 0 or writer_index >= len(self._page_indices):
+            raise XdwIndexError("writer page index out of range")
         source_index = self._page_indices.pop(writer_index)
         return reader.pages[source_index]
 
@@ -1575,7 +1634,7 @@ class XdwWriter:
         if isinstance(page_index, bool) or not isinstance(page_index, int):
             raise TypeError("page index must be an integer")
         if page_index < 0 or page_index >= len(self._page_indices):
-            raise IndexError("writer page index out of range")
+            raise XdwIndexError("writer page index out of range")
         if self._page_indices != list(range(reader.page_count)):
             reader = self._materialized_reader()      # adopted only if the rotation succeeds
         rotated = rotate_page_bytes(reader, page_index, degrees)
@@ -1586,6 +1645,8 @@ class XdwWriter:
         """Remove and return an annotation from the current writer page."""
         from .reader import XdwAnnotation
         reader = self._materialized_reader()
+        _validated_indices(reader, (page_index,), allow_empty=False)
+        _validated_annotation_index(reader.pages[page_index], annotation_index)
         annotation = reader.pages[page_index].annotations[annotation_index]
         self._reader = XdwReader(remove_annotation_bytes(reader, page_index, annotation_index), limits=reader.limits)
         self._page_indices = list(range(self._reader.page_count))
@@ -1631,17 +1692,38 @@ class XdwWriter:
             reader, page_index, "rectangle", x, y, fill=fill, border=border, size=size), limits=reader.limits)
         self._page_indices = list(range(self._reader.page_count))
 
-    def remove_annotations(self, page_index: int) -> tuple[XdwAnnotation, ...]:
-        """Remove and return all annotations from one writer page."""
+    def remove_annotations(
+        self, page_index: int, *, subtype: int | None = None
+    ) -> tuple[XdwAnnotation, ...]:
+        """Remove and return matching annotations from one writer page.
+
+        Omitting `subtype` preserves the historical behavior and removes all
+        annotations. Supported identifiers are observed XDW subtype codes:
+        text (0x11), sticky note (0x1A), and rectangle (0x3D). Other annotation
+        records are not classified by this filter.
+        """
         reader = self._materialized_reader()
+        _validated_indices(reader, (page_index,), allow_empty=False)
         annotations = reader.pages[page_index].annotations
-        for annotation_index in range(len(annotations) - 1, -1, -1):
+        if subtype is not None and (isinstance(subtype, bool) or not isinstance(subtype, int)):
+            raise TypeError("subtype must be an integer or None")
+        known_subtypes = {0x11, 0x1A, 0x3D}
+        indexes = [
+            index for index, item in enumerate(annotations)
+            if subtype is None or (
+                subtype in known_subtypes and item.subtype == subtype
+            )
+        ]
+        removed = tuple(annotations[index] for index in indexes)
+        if not indexes:
+            return ()
+        for annotation_index in reversed(indexes):
             reader = XdwReader(
                 remove_annotation_bytes(reader, page_index, annotation_index), limits=reader.limits
             )
         self._reader = reader
         self._page_indices = list(range(reader.page_count))
-        return annotations
+        return removed
 
     def to_bytes(self, *, compact: bool = True) -> bytes:
         """Build the candidate, omitting history and removed pages by default.
@@ -1679,4 +1761,4 @@ class XdwWriter:
             if written is not None and written != len(data):
                 raise OSError(f"short write: {written} of {len(data)} bytes")
             return
-        Path(destination).write_bytes(data)
+        atomic_write_bytes(destination, data)
