@@ -5,6 +5,15 @@ class XdwError(Exception):
     """Base exception for pyxdw."""
 
 
+class XdwIndexError(IndexError, ValueError):
+    """An index is outside the available page or annotation range.
+
+    Inherits from both built-in exceptions so callers catching either the
+    historical ``IndexError`` or the normalized ``ValueError`` keep working.
+    This is an argument exception, not an :class:`XdwError`.
+    """
+
+
 class XdwFormatError(XdwError):
     """The input does not satisfy the verified XDW structural invariants."""
 

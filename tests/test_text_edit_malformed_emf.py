@@ -121,9 +121,10 @@ class MalformedTextEmfTest(unittest.TestCase):
                 with self.assertRaises(ValueError) as caught:
                     edit(TEXT_ANNOTATION[1], font_size=value)
                 self.assertNotIsInstance(caught.exception, XdwError)
-        for value in (0.01, -5):
+        self.assert_raises_exactly(XdwUnsupportedFeatureError, TEXT_ANNOTATION[1], font_size=0.01)
+        for value in (0, -5):
             with self.subTest(font_size=value):
-                self.assert_raises_exactly(XdwUnsupportedFeatureError, TEXT_ANNOTATION[1], font_size=value)
+                self.assert_raises_exactly(ValueError, TEXT_ANNOTATION[1], font_size=value)
 
     def test_template_still_edits(self):
         for text, options in (("x", {}), ("Hello PDF", {}), ("ab\ncd", {}), ("あい", {}),

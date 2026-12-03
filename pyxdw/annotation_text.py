@@ -32,6 +32,8 @@ _TEXT = b"\x9f\x8f\x65"
 _UNICODE_MARK = b"\x9f\x44"
 _SIZE_TAGS = (b"\x85", b"\x9f\x8f\x63")
 _TABLE = b"\x9f\x33"
+_MIN_SHORT_ROTATED_FRAME_PX = 94  # XDWAPI 9.0.11 oracle: GDIC minimum for a one-character edit
+_MAX_SHAPE_SIZE_001_MM = 277431
 
 
 def _decode_appearance(cache: dict[bytes, bytes], budget: _DecodeBudget | None = None) -> bytes:
@@ -44,14 +46,12 @@ def _decode_appearance(cache: dict[bytes, bytes], budget: _DecodeBudget | None =
 
 
 def _refuse_rotated_text(body, emf: bytes) -> None:
-    """Refuse a text edit when the annotation is rotated or its rotation is unclear.
+    """Refuse a zero-angle text edit when the EMF font still encodes rotation.
 
-    Rules (S-3): the edit is refused when ``%TextRotationAngle`` is not 0, when it
-    is named in the record's table but the field is missing or unreadable, or
-    when any EXTCREATEFONTINDIRECTW of the appearance has a non-zero
-    ``lfEscapement`` or ``lfOrientation`` (or is too short to tell).  A record
-    whose table does not name the attribute is judged by the drawing alone.
-    Editing a rotated text box is not verified against the official API.
+    The caller has already identified the drawing as zero-angle. The edit is
+    refused if ``%TextRotationAngle`` is missing or unreadable, or if any
+    EXTCREATEFONTINDIRECTW has non-zero ``lfEscapement`` or ``lfOrientation``
+    (or is too short to tell).
     """
     from .properties import _read_int, _tag
     refused = XdwUnsupportedFeatureError(
@@ -332,7 +332,7 @@ def colorref(color) -> int:
     if isinstance(color, tuple):
         r, g, b = color
         return (b << 16) | (g << 8) | r
-    if isinstance(color, int) and 0 <= color <= 0xFFFFFF:
+    if isinstance(color, int) and not isinstance(color, bool) and 0 <= color <= 0xFFFFFF:
         return color
     raise ValueError("colour must be (r, g, b), a COLORREF int or 'transparent'")
 
@@ -444,12 +444,11 @@ def _resize_shape_emf(emf: bytes, kind: str, width: int, height: int) -> bytes:
     Coordinates follow the official XDW_AddAnnotation output at four sizes
     (oracle A1-A4): W, H = round(size * 300 / 2540) px.
     """
+    _validate_shape_size(width, height)
     W, H = round(width * 300 / 2540), round(height * 300 / 2540)
+    _check_shape_emf(emf, kind)
     records = _records(emf)
     kinds = [struct.unpack_from("<I", r)[0] for r in records]
-    expected = {"sticky": {1, 9, 76, 43, 30}, "rectangle": {1, 9, 86, 43}}[kind]
-    if not expected <= set(kinds):
-        raise XdwUnsupportedFeatureError("unknown sticky-note/rectangle drawing layout")
     for r, k in zip(records, kinds):
         if k == 1:
             bounds = (0, 0, W - 1, H - 1) if kind == "sticky" else (-28, -28, W + 28, H + 28)
@@ -475,10 +474,50 @@ def _resize_shape_emf(emf: bytes, kind: str, width: int, height: int) -> bytes:
     return b"".join(records)
 
 
-def resize_shape_annotation(group: list[bytes], kind: str, width: int, height: int) -> list[bytes]:
+def _check_shape_emf(emf: bytes, kind: str) -> None:
+    """Validate every EMF record field read or written by shape resizing.
+
+    A structurally truncated record is malformed input. A valid polygon with a
+    different point count is a layout we have not verified and must be refused.
+    """
+    if kind == "sticky":
+        required = {1: (1, 88), 9: (1, 16), 76: (1, 40), 43: (1, 24), 30: (1, 24)}
+    elif kind == "rectangle":
+        required = {1: (1, 88), 9: (1, 16), 86: (1, 44), 43: (1, 24)}
+    else:
+        raise XdwUnsupportedFeatureError(f"shape kind {kind!r} is not supported")
+
+    records = _records(emf)
+    kinds = [struct.unpack_from("<I", record)[0] for record in records]
+    if not kinds or kinds[0] != 1 or kinds[-1] != 14 or kinds.count(1) != 1:
+        raise XdwFormatError("shape appearance has a malformed EMF header or end record")
+    if len(records[0]) < 88:
+        raise XdwFormatError("shape appearance EMF header is truncated")
+    declared_size, declared_records = struct.unpack_from("<II", records[0], 48)
+    if declared_size != len(emf) or declared_records != len(records):
+        raise XdwFormatError("shape appearance EMF header size/count does not match its records")
+
+    for record_type, (expected_count, minimum_size) in required.items():
+        matches = [record for record, value in zip(records, kinds) if value == record_type]
+        if len(matches) != expected_count:
+            raise XdwUnsupportedFeatureError("unknown sticky-note/rectangle drawing layout")
+        if len(matches[0]) < minimum_size:
+            raise XdwFormatError(f"shape appearance EMF record {record_type} is truncated")
+
+    if kind == "rectangle":
+        polygon = next(record for record, value in zip(records, kinds) if value == 86)
+        point_count = struct.unpack_from("<I", polygon, 24)[0]
+        if 28 + 4 * point_count > len(polygon):
+            raise XdwFormatError("shape appearance polygon points are truncated")
+        if point_count != 4:
+            raise XdwUnsupportedFeatureError("rectangle appearance is not a four-point polygon")
+
+
+def resize_shape_annotation(
+    group: list[bytes], kind: str, width: int, height: int, *, existing_document: bool = False
+) -> list[bytes]:
     """Set a sticky note's or rectangle's size (0.01 mm), redrawing its appearance."""
-    if width <= 0 or height <= 0:
-        raise ValueError("size must be positive")
+    _validate_shape_size(width, height, existing_document=existing_document)
     first, content, *rest = group
     pair = _pair(width, height)
     outer = decode_field(first, 0, len(first))
@@ -508,6 +547,28 @@ def resize_shape_annotation(group: list[bytes], kind: str, width: int, height: i
     return [first, content, *rest]
 
 
+def _validate_shape_size(
+    width: int, height: int, *, existing_document: bool = False
+) -> None:
+    """Bound shape dimensions before signed EMF fields or BER integers are written."""
+    if (isinstance(width, bool) or not isinstance(width, int)
+            or isinstance(height, bool) or not isinstance(height, int)):
+        if existing_document:
+            raise XdwUnsupportedFeatureError("existing shape size is not an integer")
+        raise TypeError("shape size values must be integers")
+    if width <= 0 or height <= 0:
+        if existing_document:
+            raise XdwUnsupportedFeatureError("existing shape size is outside the supported range")
+        raise ValueError("size must be positive")
+    if (round(width * 300 / 2540) - 2 > 32765
+            or round(height * 300 / 2540) - 2 > 32765):
+        if existing_document:
+            raise XdwUnsupportedFeatureError("existing shape size is outside the supported range")
+        raise ValueError(
+            f"shape size must not exceed {_MAX_SHAPE_SIZE_001_MM} (0.01 mm) per side"
+        )
+
+
 def style_shape_annotation(group: list[bytes], kind: str, *, fill=None, border=None) -> list[bytes]:
     """Fill colour of a sticky note or rectangle, and a rectangle's border colour."""
     first, content, *rest = group
@@ -534,8 +595,22 @@ def rewrite_text_annotation(group: list[bytes], text: str, *, unicode: bool | No
     ``unicode`` chooses how the string is stored: UTF-16 (as the official W API
     writes) or single-byte; by default UTF-16 only for non-ASCII text.
     """
-    if font_size is not None and not math.isfinite(font_size):
-        raise ValueError("font_size must be a finite number")
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if font_size is not None:
+        if isinstance(font_size, bool) or not isinstance(font_size, (int, float)):
+            raise TypeError("font_size must be a number")
+        try:
+            font_points = float(font_size)
+        except OverflowError:
+            raise ValueError("font_size must be finite and within the supported range") from None
+        font_px_value = font_points * (300 / 72)
+        if not math.isfinite(font_px_value) or not math.isfinite(font_points):
+            raise ValueError("font_size must be finite and within the supported range")
+        if font_size <= 0:
+            raise ValueError("font_size must be positive")
+        if round(font_px_value) > 32765:
+            raise ValueError("font_size exceeds the supported annotation geometry")
     lines = text.replace("\r\n", "\n").split("\n")
     if not text or any(not line for line in lines) or "\r" in text.replace("\r\n", ""):
         raise XdwUnsupportedFeatureError("text must be non-empty with no empty lines")
@@ -555,10 +630,58 @@ def rewrite_text_annotation(group: list[bytes], text: str, *, unicode: bool | No
     get = lambda t: cache[cache_tags.index(t)][1]
     emf = _decode_appearance({t: get(t) for t in (b"\x86", b"\x81")})
     _check_text_emf(emf)
-    _refuse_rotated_text(body, emf)
-    emf = _window_from_clip(emf)
+    angle = _text_rotation_angle(body, emf)
+    current = (360 - angle) % 360
+    small_text = len(lines[0]) == 1
+    if current:
+        if font_size is not None:
+            raise XdwUnsupportedFeatureError(
+                "font size changes on rotated text annotations are not verified against the official API")
+        # The API rewrites the string in the unrotated coordinate system, then
+        # restores the page rotation. Keep the existing guards for layouts that
+        # cannot be mapped back to the verified text-box form.
+        emf, _, _, _ = _unrotated_text_emf(emf, current)
+    else:
+        _refuse_rotated_text(body, emf)
+        emf = _window_from_clip(emf)
     font_tenths = None if font_size is None else round(font_size * 10)
     new_emf, (width, height), frame, device = _rewrite_emf(emf, lines, font_tenths)
+    if current:
+        new_emf, rotated_width_px, _ = _rotate_text_emf(new_emf, current)
+        if current in (90, 270):
+            records = [bytearray(record) for record in _records(new_emf)]
+            kinds = [struct.unpack_from("<I", record)[0] for record in records]
+            clip = struct.unpack_from("<4i", _single_record(records, kinds, 30), 8)
+            struct.pack_into("<2i", _single_record(records, kinds, 9), 8, clip[2], clip[3])
+            new_emf = b"".join(records)
+            width, height = math.ceil(rotated_width_px * 2540 / 300) + 1, width
+            frame, device = frame[::-1], device[::-1]
+        if small_text:
+            records = [bytearray(record) for record in _records(new_emf)]
+            for record in records:
+                kind = struct.unpack_from("<I", record)[0]
+                if kind in (1, 86):
+                    bounds = list(struct.unpack_from("<4i", record, 8))
+                    bounds[2 if current == 180 else 3] += 1
+                    struct.pack_into("<4i", record, 8, *bounds)
+                elif kind == 84 and current in (180, 270):
+                    bounds = list(struct.unpack_from("<4i", record, 8))
+                    if current == 180:
+                        bounds[0] += 1
+                        bounds[2] += 1
+                    else:
+                        bounds[1] += 1
+                        bounds[3] += 1
+                    struct.pack_into("<4i", record, 8, *bounds)
+                elif (kind == 70 and record[12:16] == b"GDIC"
+                      and struct.unpack_from("<I", record, 16)[0] == 2):
+                    # XDWAPI keeps this private frame at least 94 px for the
+                    # one-character rotated-edit fixtures (R90/R180/R270).
+                    values = struct.unpack_from("<2i", record, 28)
+                    struct.pack_into("<2i", record, 28,
+                                     max(_MIN_SHORT_ROTATED_FRAME_PX, values[0]),
+                                     max(_MIN_SHORT_ROTATED_FRAME_PX, values[1]))
+            new_emf = b"".join(records)
     packed = compress_lzh(new_emf)
     unsigned = lambda v: (v.to_bytes(max(1, (v.bit_length() + 8) // 8), "big"))
     for item in cache:
@@ -889,7 +1012,9 @@ def rotate_annotation_group(group: list[bytes], degrees: int, page_w: int, page_
     quarter = degrees in (90, 270)
     if subtype in ("sticky", "rectangle"):
         if quarter:
-            first, content = resize_shape_annotation([first, content], subtype, h, w)
+            first, content = resize_shape_annotation(
+                [first, content], subtype, h, w, existing_document=True
+            )
         # A half turn writes only the position (oracle T3); a quarter turn also the size.
         first = _to_front(first, [b"\x9f\x8f\x51", b"\x9f\x34", b"\x9f\x36"] if quarter
                           else [b"\x9f\x34"])

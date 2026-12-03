@@ -9,6 +9,10 @@ dist/
 
 # Test fixtures are not distributed (see docs/validation.md)
 testdata/
+/testdata
+
+# Locally generated output
+output/
 
 # Publication working notes: review before deciding whether to publish them
 publication/

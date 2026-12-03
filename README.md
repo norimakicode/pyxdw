@@ -17,7 +17,7 @@ Japanese: [README.ja.md](README.ja.md)
 
 ## Status
 
-Alpha (0.4.0). Byte-level behaviour was checked against the official
+Alpha (0.5.0). Byte-level behaviour was checked against the official
 DocuWorks API 9.0.11 for the cases listed in [docs/validation.md](docs/validation.md).
 Tested only on macOS (arm64) with Python 3.14. Linux and Windows have not been tested.
 
@@ -57,18 +57,57 @@ Command line:
 
 ```bash
 pyxdw info document.xdw
+pyxdw info document.xdw --json
+pyxdw info document.xdw --properties
+pyxdw inventory /path/to/faxes > inventory.csv
+pyxdw extract fax.xdw output-images --apply-rotation
 ```
 
-Other commands: `text`, `extract`, `extract-page`, `compact`, `select`,
-`delete`, `split`, `rotate`, `merge`. Runnable scripts are in [examples/](examples/).
+`inventory` is the bundled CLI command for listing XDW files in a folder as
+CSV. Other commands: `text`, `extract`, `extract-page`, `compact`, `select`,
+`delete`, `split`, `rotate`, `merge`. `inventory --recursive` includes
+subdirectories and skips symbolic links. Its CSV uses a per-run `file_id` and
+omits paths and sender details by default; `--include-private` includes them.
+`received_at_raw` remains the stored number, without an assumed time zone.
+`info --json` omits the input path and property values; `info --properties`
+includes property values, which may be sensitive. JSON distinguishes stored
+pixel dimensions from displayed millimetre dimensions. `--page` and `--pages`
+remain zero-based; the `--page-number` and `--page-numbers` alternatives start
+at 1.
+
+`extract` normally preserves fax G3/G4 images as stored TIFF files. With
+`--apply-rotation`, it applies each fax page's display rotation to the pixels
+and writes monochrome PNG files (including the corresponding swapped DPI for
+quarter turns). Install the optional CLI image extra with `pip install
+'pyxdw[image]'`; the library itself still has no runtime dependencies. This
+option supports only G3/G4 main images, not rendered pages or annotation
+composites. Preview, text and embedded-image sidecars retain their existing
+extraction behavior. Output images may contain confidential document content.
+
+Path-based XDW writes finish in a sibling temporary file before replacing the
+destination. `extract` and `split` similarly publish a complete new directory;
+they refuse an output directory that already exists, so use a new path for each
+run. A failed write leaves an existing XDW file intact and removes staged
+multi-file output. Writes to caller-provided streams are unchanged and are not
+atomic. This protects filesystem publication, not DocuWorks compatibility:
+Viewer/API validation is still required for any new XDW editing layout.
+
+Expected CLI errors are one line. Exit codes are 0 for success, 1 for an
+inventory with failed files, 2 for invalid arguments, 3 for I/O, 4 for invalid
+XDW, 5 for unsupported layouts/features, 6 for decode limits, 7 for write
+verification failures, and 8 for protected documents. Runnable scripts are
+in [examples/](examples/).
 
 ## Features
 
 | | |
 |---|---|
 | Read | pages, size, rotation, properties, annotations and their text, page images |
+| CLI inspection | `info --json/--properties`, directory `inventory` CSV, one-based page options |
+| CLI image extraction | raw TIFF/BMP by default; opt-in upright PNG for G3/G4 fax pages with Pillow |
+| Output safety | atomic path replacement for single XDW files; new-directory publication for `extract`/`split` |
 | Page editing | copy, reorder, delete, insert, merge documents, rotate (verified layouts) |
-| Annotations | add text / sticky note / rectangle, move, change text, delete (no characters outside the BMP; text of a rotated text annotation cannot be changed) |
+| Annotations | add text / sticky note / rectangle, move, change text, delete (no characters outside the BMP; rotated text supports one-line text changes at verified 90°/180°/270° layouts; changing font size on rotated text is unsupported) |
 | Properties | title and user-defined properties |
 | Not supported | encrypted or signed documents, binders (`.xbd`), rendering, OCR |
 
@@ -84,17 +123,55 @@ verified for v7/v10; v9 writing is limited and retains earlier generations.
 See [compatibility](docs/compatibility.md).
 
 Import the main API from `pyxdw`: `XdwReader`, `XdwWriter`, `XdwPage`,
-`XdwAnnotation`, `XdwError` and `XdwUnsupportedFeatureError`.
+`XdwAnnotation`, `XdwError`, `XdwIndexError` and `XdwUnsupportedFeatureError`.
 `XdwReader` exposes `pages`, `metadata` and `extract_text()`; page objects expose
 `images`, `annotations` and `extract_text()`. `XdwWriter` provides page editing,
 annotation editing, `add_metadata()` and `write()` as illustrated above.
-The full export list is in [pyxdw/__init__.py](pyxdw/__init__.py).
+`write()` returns `None`. The public `*_bytes` helpers remain exported from
+`pyxdw`: `compact_document_bytes`, `delete_pages_bytes`, `extract_page_bytes`,
+`merge_documents_bytes`, `remove_annotation_bytes`, `rotate_page_bytes`,
+`select_pages_bytes`, `split_document_bytes` and `split_pages_bytes`; the full
+export list is in [pyxdw/__init__.py](pyxdw/__init__.py). The corresponding
+helpers `compact_document_bytes`, `extract_page_bytes`, `select_pages_bytes`,
+`delete_pages_bytes`, `rotate_page_bytes` and `merge_documents_bytes` are
+explicitly marked as experimental for interoperability by their CLI commands.
+This caveat does not apply automatically to every `*_bytes` helper.
+
+Writer arguments are checked before editing: values of the wrong type raise
+`TypeError`, and out-of-range page or annotation indices raise `XdwIndexError`.
+It inherits from both `IndexError` and `ValueError`, so handlers for either type
+continue to catch out-of-range indices. It is public but is not an `XdwError`.
+
+Use the existing writer methods as the normal entry points for annotation
+creation: `add_text_annotation()`, `add_sticky_note()` and `add_rectangle()`.
+`page_index` is zero-based, and `subtype` selects an observed XDW subtype code.
+This example removes only sticky notes from the first page:
+
+```python
+from pyxdw import XdwReader, XdwWriter
+
+reader = XdwReader(input_path)
+writer = XdwWriter(reader)
+writer.remove_annotations(0, subtype=0x1A)
+writer.write(output_path, compact=False)
+```
+
+This removes sticky notes from the first page and keeps annotations on other pages;
+the rectangle on the first page also remains. Use `compact=False` to save while
+preserving supported original-data formats. For this attachment-bearing edit,
+the default `compact=True` raises `XdwUnsupportedFeatureError`. Verification covered
+annotation removal: with Windows XDWAPI 9.0.11, both attachments' names, order, and
+extracted contents matched the input. If `subtype` is omitted, all annotations on the
+specified page are removed, as before.
+Other edits and compact writes on documents with attached original files remain
+unsupported and raise `XdwUnsupportedFeatureError`.
 
 ## Known limitations
 
 Only verified input layouts can be edited. Text annotations cannot contain
-characters outside the BMP (such as emoji and some supplementary kanji), and the
-text of a rotated text annotation cannot be changed.
+characters outside the BMP (such as emoji and some supplementary kanji). Rotated
+text changes are limited to verified one-line 90°/180°/270° layouts; font-size
+changes on rotated text remain unsupported.
 A v9 document retains history even with `compact=True`; do not use that option
 to sanitize old content. Image extraction does not render pages, and reading
 stored OCR text does not perform OCR. See [limitations](docs/limitations.md)

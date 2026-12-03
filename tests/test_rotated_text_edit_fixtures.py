@@ -1,5 +1,4 @@
-"""Text edits refuse rotated text annotations (S-3) and edit boxes turned back to
-0 degrees like the official API (R0-b), on external fixtures."""
+"""Text edits preserve verified rotated annotation layouts on external fixtures."""
 
 from __future__ import annotations
 
@@ -73,13 +72,15 @@ class RotatedTextEditFixtureTest(unittest.TestCase):
                 with self.subTest(path=path.name, degrees=degrees):
                     writer = XdwWriter(XdwReader(path))
                     writer.rotate_page(0, degrees)
-                    self.assert_refused_without_change(writer)
+                    writer.set_annotation_text(0, 0, "x")
+                    self.assertEqual(XdwReader(writer.to_bytes()).pages[0].annotations[0].extract_text(), "x")
 
     def test_officially_rotated_pages(self):
         for name in ("C2", "C3", "C4"):
             with self.subTest(name=name):
                 writer = XdwWriter(XdwReader(OFFICIAL / f"{name}.xdw"))
-                self.assert_refused_without_change(writer)
+                writer.set_annotation_text(0, 0, "x")
+                self.assertEqual(XdwReader(writer.to_bytes()).pages[0].annotations[0].extract_text(), "x")
 
     def test_returned_to_zero_with_shifted_window_is_editable(self):
         # Official rotations back to 0 degrees whose window stayed 2 px higher than

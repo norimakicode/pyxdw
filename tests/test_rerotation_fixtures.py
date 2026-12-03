@@ -161,11 +161,14 @@ class OfficialRerotationTest(unittest.TestCase):
                 self.assertEqual(writer.to_bytes(compact=False), expected)
                 self.assertEqual(writer._page_indices, list(range(reordered.page_count)))
 
-    def test_rerotated_text_is_still_not_editable(self):
+    def test_rerotated_text_can_be_edited(self):
         writer = XdwWriter(XdwReader((ORACLE / "R1" / "step1.xdw").read_bytes()))
         writer.rotate_page(0, 270)
-        with self.assertRaises(XdwUnsupportedFeatureError):
-            writer.set_annotation_text(0, 0, "x")
+        rotation = writer.pages[0].rotation
+        writer.set_annotation_text(0, 0, "x")
+        result = XdwReader(writer.to_bytes())
+        self.assertEqual(result.pages[0].rotation, rotation)
+        self.assertEqual(result.pages[0].annotations[0].extract_text(), "x")
 
 
 if __name__ == "__main__":

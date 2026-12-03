@@ -1,8 +1,30 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.5.0
 
-First public snapshot.
+First tagged public release.
+
+### Compatibility changes
+
+- Out-of-range page and annotation indices, including `remove_page(-1)`, now raise `XdwIndexError`, which inherits from both `IndexError` and `ValueError`.
+
+### Changes
+
+- Normalize writer argument errors before editing: wrong types raise `TypeError`,
+  and out-of-range page or annotation indices raise the public `XdwIndexError`,
+  which inherits from both `IndexError` and `ValueError` for compatibility.
+  Boolean values are not accepted as integer indices or coordinates.
+- Validate annotation font sizes, colors and shape dimensions before writing;
+  unsupported existing shape sizes raise `XdwUnsupportedFeatureError`.
+- Add `XdwWriter.remove_annotations(page_index, *, subtype=None)` to remove all
+  annotations or those matching an observed XDW subtype code on one page.
+- Allow removal of annotations from documents with supported attached original
+  files when saved with `compact=False`. Windows XDWAPI 9.0.11 confirmed the
+  attached names, order and extracted contents. Other edits and compact writes
+  remain unsupported.
+- Read legacy directories that follow the primary directory and accept the
+  observed original-data sequence value `0x0102`.
+- Fix `insert_page` to use its normalized insertion position for oversized indices.
 
 - Read pages, properties, annotations and page images of XDW 7/9/10 documents,
   including MRC (type 11) and lossless (type 10) pages.
@@ -32,9 +54,10 @@ First public snapshot.
   polygon, or window, clip or text coordinates outside 0..32,765 px, raise
   `XdwUnsupportedFeatureError`. `XdwWriter.rotate_page` on reordered pages no longer
   replaces the writer's state when the rotation is refused.
-- Changing the text of a rotated text annotation now raises
-  `XdwUnsupportedFeatureError` (it raised `OverflowError` at 90°/270° and wrote an
-  unverified appearance at 180°).
+- Changing the text of a verified one-line rotated text annotation at 90°, 180°
+  or 270° now matches the official API's geometry and expanded EMF output. Font
+  size changes on rotated text remain unsupported because the official API
+  refuses them; unverified layouts continue to raise `XdwUnsupportedFeatureError`.
 - Rotating a page whose text annotation is already rotated now accumulates the
   angle as `XDW_RotatePage` does (it wrote the step as an absolute angle); unverified
   transitions raise `XdwUnsupportedFeatureError`.

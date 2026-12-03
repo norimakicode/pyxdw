@@ -2,8 +2,11 @@
 
 - No rendering: pyxdw cannot draw a page; it returns the stored image data.
 - Rotation is refused for page layouts and annotation types that were not verified.
-  A text annotation case at 90° is still refused by the official API for a reason
-  not yet understood.
+  In XDWAPI 9.0.11, a fresh process may refuse its first target rotation with
+  `0x80040004`; one successful `XDW_GetAnnotationInformation` call on a separate
+  read-only document is sufficient for the tested target, while
+  `XDW_GetDocumentInformation`, `XDW_GetPageInformation`, and open/close alone
+  are not. This is an observed process-state condition of the official API.
 - Nested sticky notes, markers and multi-line text annotations are not rotated.
 - Rotating again a page whose text annotation is already rotated reproduces the
   official result for every step from 90°, 180° and 270°. A text box back at 0°
@@ -13,10 +16,12 @@
   writes the document after every rotation, so two rotations in one writer give
   the result of the official API saving between them, which differs slightly
   (window, position, field order) from two turns on one official handle.
-- The text of a rotated text annotation cannot be changed (`XdwUnsupportedFeatureError`).
-  This covers any non-zero `%TextRotationAngle` or font escapement/orientation,
-  including 180°, whether pyxdw or DocuWorks rotated it. The official output for
-  such an edit has not been compared. A text box turned back to 0° whose window
+- Text changes on verified one-line rotated text annotations at 90°, 180° and
+  270° are supported and were compared with XDWAPI 9.0.11 output. Font-size
+  changes remain unsupported because the official API refuses them. Other
+  rotated layouts, non-zero `%TextRotationAngle`, and font escapement/orientation
+  combinations that do not match the verified drawing structure raise
+  `XdwUnsupportedFeatureError`. A text box turned back to 0° whose window
   is 2 px higher than its clip rectangle (after quarter turns) is edited as the box
   of its clip, as the official API does (values compared; field order and the 1 px
   bounds of a one-character box differ as for any text edit; DocuWorks Viewer
@@ -30,7 +35,15 @@
 - The official writer leaves uninitialised padding in rotated text records; pyxdw
   writes zeros there, so those bytes differ.
 - Encrypted, signed and binder documents are not supported.
-- Only macOS has been tested.
+- For documents with attached original files, only annotation removal on a page is
+  supported, and it must be saved with `compact=False`. This path was checked with
+  Windows XDWAPI 9.0.11 for attachment names, order and extracted contents. Other
+  edits and compact writes raise `XdwUnsupportedFeatureError`. On the tested
+  attachment-bearing input, no-op saves and annotation removal
+  with `compact=False` preserved both original files in XDWAPI and Viewer 9.0.11
+  checks. Default/compact writes were refused before creating an output file.
+- Automated cross-platform CI has not yet been established; the write paths
+  described above include Windows XDWAPI and Viewer checks.
 - Decoding is bounded by `XdwLimits` (pass `XdwReader(path, limits=XdwLimits(...))`).
   Defaults: 64 MiB per LZH stream, 16 MiB for metadata and for an annotation
   appearance, 512 MiB and 65,535 pixels per side for an image, and 1 GiB of LZH

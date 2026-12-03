@@ -12,7 +12,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from pyxdw import XdwReader, XdwWriter
+from pyxdw import XdwReader, XdwUnsupportedFeatureError, XdwWriter
 
 TESTDATA = Path(os.environ.get("PYXDW_TESTDATA", Path(__file__).resolve().parents[1] / "testdata"))
 if not TESTDATA.is_dir():
@@ -20,6 +20,8 @@ if not TESTDATA.is_dir():
 
 TWO_PAGES = TESTDATA / "corpus-api9" / "pages_2.xdw"          # JPEG pages (5,7)
 PROPERTIES = TESTDATA / "phases5-8-api9.zip"                   # title_ascii/title_ascii.xdw
+SCAN_TIFF = TESTDATA / "size-rotation-api9" / "base_scan_9_7.xdw"
+SEALED_PAGE = TESTDATA / "size-rotation-api9" / "base_font_seal_contract.xdw"
 
 
 def need(*paths):
@@ -58,6 +60,11 @@ class PypdfStyleTest(unittest.TestCase):
         self.assertEqual(images[0].name, "Im0.jpg")
         self.assertTrue(images[0].data.startswith(b"\xff\xd8\xff"))
 
+    def test_scan_page_lists_its_image(self):
+        need(SCAN_TIFF)
+        images = XdwReader(SCAN_TIFF).pages[0].images
+        self.assertEqual([(image.name, image.data[:4]) for image in images], [("Im0.tif", b"II*\x00")])
+
     def test_writer_copy_with_context_manager(self):
         need(TWO_PAGES)
         reader, out = XdwReader(TWO_PAGES), io.BytesIO()
@@ -81,6 +88,14 @@ class PypdfStyleTest(unittest.TestCase):
         for page in reader.pages:
             writer.add_page(page.rotate(90) if page.index == 1 else page)
         self.assertEqual([p.rotation for p in XdwReader(writer.to_bytes()).pages], [0, 90])
+
+    def test_refused_rotation_leaves_writer_unchanged(self):
+        need(SEALED_PAGE)
+        page = XdwReader(SEALED_PAGE).pages[0]
+        writer = XdwWriter()
+        with self.assertRaises(XdwUnsupportedFeatureError):
+            writer.add_page(page.rotate(90))
+        self.assertEqual(len(writer.pages), 0)
 
     def test_add_metadata(self):
         need(TWO_PAGES)
