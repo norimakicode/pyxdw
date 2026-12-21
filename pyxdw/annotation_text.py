@@ -38,6 +38,8 @@ _MAX_SHAPE_SIZE_001_MM = 277431
 
 def _decode_appearance(cache: dict[bytes, bytes], budget: _DecodeBudget | None = None) -> bytes:
     """Decode an appearance EMF (0x86) within ``max_annotation_emf``."""
+    if b"\x86" not in cache or b"\x81" not in cache:
+        raise XdwFormatError("annotation appearance is missing required LZH fields")
     try:
         return (budget or _DecodeBudget()).decompress(
             cache[b"\x86"], int.from_bytes(cache[b"\x81"], "big"), "max_annotation_emf")
@@ -402,10 +404,10 @@ def _replace_cache(content: bytes, transform) -> bytes:
     outer = decode_field(content, 0, len(content))
     body = _fields(content[outer.value_offset:outer.end_offset])
     tags = [t for t, _ in body]
+    if b"\x87" not in tags:
+        raise XdwFormatError("annotation is missing appearance cache")
     cache = _fields(body[tags.index(b"\x87")][1])
-    cache_tags = [t for t, _ in cache]
-    get = lambda t: cache[cache_tags.index(t)][1]
-    emf = transform(_decode_appearance({t: get(t) for t in (b"\x86", b"\x81")}))
+    emf = transform(_decode_appearance(dict(cache)))
     packed = compress_lzh(emf)
     unsigned = lambda v: v.to_bytes(max(1, (v.bit_length() + 8) // 8), "big")
     for item in cache:
@@ -626,9 +628,7 @@ def rewrite_text_annotation(group: list[bytes], text: str, *, unicode: bool | No
     if tags.count(b"\x87") != 1 or tags.count(_TEXT) != 1 or tags.count(_TABLE) != 1:
         raise XdwUnsupportedFeatureError("annotation has no inline text appearance to rewrite")
     cache = _fields(body[tags.index(b"\x87")][1])
-    cache_tags = [t for t, _ in cache]
-    get = lambda t: cache[cache_tags.index(t)][1]
-    emf = _decode_appearance({t: get(t) for t in (b"\x86", b"\x81")})
+    emf = _decode_appearance(dict(cache))
     _check_text_emf(emf)
     angle = _text_rotation_angle(body, emf)
     current = (360 - angle) % 360
@@ -1020,7 +1020,10 @@ def rotate_annotation_group(group: list[bytes], degrees: int, page_w: int, page_
                           else [b"\x9f\x34"])
         return [first, _to_front(content, [b"\x85", b"\x87"])]
     # text
-    emf = _decode_appearance(dict(_fields(dict(body)[b"\x87"])))
+    body_map = dict(body)
+    if b"\x87" not in body_map:
+        raise XdwFormatError("text annotation is missing appearance cache")
+    emf = _decode_appearance(dict(_fields(body_map[b"\x87"])))
     _check_text_emf(emf)                                        # E0-R: every field read below exists
     polygons = [r for r in _records(emf) if struct.unpack_from("<I", r)[0] == 86]
     if any(struct.unpack_from("<I", r, 24)[0] != 4 for r in polygons):

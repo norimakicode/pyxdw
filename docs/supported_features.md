@@ -12,6 +12,7 @@ Levels:
 | Feature | Level |
 |---|---|
 | Read page count, size, rotation, page layout | verified (read) |
+| Read WMF (`1+7`, `1+JPEG*+7`, inline WMF, including mixed EMF+WMF documents) and `JPEG*+7` pages (metadata, preview BMP, embedded JPEGs) | implemented (read-only; edits and rotation raise `XdwUnsupportedFeatureError`) |
 | Read properties (title, user-defined) | verified (read) |
 | Read annotations: type, position, size, text | verified (read) |
 | CLI `info --json/--properties`, directory `inventory` CSV, one-based page options and categorized errors | implemented |
@@ -20,7 +21,7 @@ Levels:
 | Atomic filesystem publication: path-based XDW writes; new-directory `extract`/`split` | implemented (failure-injection tests; does not establish DocuWorks interoperability; caller streams are not atomic) |
 | Extract text of text annotations / OCR text | implemented |
 | Copy, reorder, delete, insert pages; merge documents (v7/v10 bodies) | verified |
-| Rotate pages: layouts in `SUPPORTED_PAGE_LAYOUTS`, embedded-font pages, inline EMF | verified (byte match except explained padding) |
+| Rotate pages: verified layouts in `SUPPORTED_PAGE_LAYOUTS`, embedded-font pages, inline EMF | verified (byte match except explained padding); read-only WMF (`1+7`/`1+JPEG*+7`/inline WMF) and `JPEG*+7` layouts raise `XdwUnsupportedFeatureError` |
 | Rotate pages carrying text / sticky-note / rectangle annotations | verified |
 | Rotate again a page whose text annotation is already rotated | verified (all steps from 90°/180°/270°; from 0° after a quarter-turn round trip only +90); others raise `XdwUnsupportedFeatureError` |
 | Rotate pages with other annotations, stamps, seals, annotated OCR scans | unsupported (the official API refuses too) |

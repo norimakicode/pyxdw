@@ -17,18 +17,19 @@ Japanese: [README.ja.md](README.ja.md)
 
 ## Status
 
-Alpha (0.5.0). Byte-level behaviour was checked against the official
+Alpha (0.6.0). Byte-level behaviour was checked against the official
 DocuWorks API 9.0.11 for the cases listed in [docs/validation.md](docs/validation.md).
-Tested only on macOS (arm64) with Python 3.14. Linux and Windows have not been tested.
+Tested on macOS (arm64) and Linux CI (Python 3.10–3.13); Windows compatibility
+checks with DocuWorks API / Viewer are run manually.
 
 ## Install
 
 ```bash
-pip install git+https://github.com/norimakicode/pyxdw.git
+pip install pyxdw
 ```
 
-PyPI distribution is not available. Install from GitHub with the command above,
-or use `python -m pip install .` from a local checkout.
+You can also install directly from GitHub (`pip install git+https://github.com/norimakicode/pyxdw.git`)
+or from a local checkout (`python -m pip install .`).
 
 ## Usage
 
@@ -102,11 +103,11 @@ in [examples/](examples/).
 
 | | |
 |---|---|
-| Read | pages, size, rotation, properties, annotations and their text, page images |
+| Read | pages, size, rotation, properties, annotations and their text, page images (including read-only WMF `1+7`/`1+JPEG*+7`/inline WMF and `JPEG*+7` pages) |
 | CLI inspection | `info --json/--properties`, directory `inventory` CSV, one-based page options |
 | CLI image extraction | raw TIFF/BMP by default; opt-in upright PNG for G3/G4 fax pages with Pillow |
 | Output safety | atomic path replacement for single XDW files; new-directory publication for `extract`/`split` |
-| Page editing | copy, reorder, delete, insert, merge documents, rotate (verified layouts) |
+| Page editing | copy, reorder, delete, insert, merge documents, rotate (verified layouts; read-only WMF and `JPEG*+7` pages refuse editing/rotation) |
 | Annotations | add text / sticky note / rectangle, move, change text, delete (no characters outside the BMP; rotated text supports one-line text changes at verified 90°/180°/270° layouts; changing font size on rotated text is unsupported) |
 | Properties | title and user-defined properties |
 | Not supported | encrypted or signed documents, binders (`.xbd`), rendering, OCR |

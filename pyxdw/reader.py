@@ -604,6 +604,9 @@ SUPPORTED_PAGE_LAYOUTS = (
     "4+JPEG*+7",                    # application (EMF) page with optional JPEG objects
     "4+font*+7",                    # application page with embedded TrueType fonts
     "inline EMF (+JPEG*/font*) + 7 or inline preview",   # EMF kept in the page metadata
+    "1+JPEG*+7",                    # read-only application (WMF) page with optional JPEG objects
+    "inline WMF (+JPEG*) + 7",      # read-only WMF kept in the page metadata
+    "JPEG*+7",                      # read-only JPEG object page with DIB preview
     "10+7",                         # full-colour image page (pixels not decodable)
     "11+7",                         # MRC page: JPEG background + CCITT G4 foreground masks
     "7", "7+7",                     # legacy full-page mono DIB
@@ -954,7 +957,12 @@ class XdwPage:
             return _type7_thumbnail(self._inline_preview)
         # A legacy monochrome image uses type 7 for its full-page content.
         # Its independently chunked pixel stream is not a thumbnail stream.
-        resources = self.resources[1:] if self.main_resource.resource_type == 7 else self.resources
+        is_fullpage_type7 = (
+            self._inline_content is None
+            and bool(self.resources)
+            and self.resources[0].resource_type == 7
+        )
+        resources = self.resources[1:] if is_fullpage_type7 else self.resources
         for resource in resources:
             if resource.resource_type == 7:
                 return _type7_thumbnail(resource)
@@ -1030,7 +1038,11 @@ class XdwPage:
         """Return a decoded EMF for an observed type-4 application page."""
 
         if self._inline_content is not None:
-            return self._inline_content.decoded_data
+            return (
+                self._inline_content.decoded_data
+                if self._inline_content.resource_type == 4
+                else None
+            )
         for resource in self.resources:
             if resource.resource_type == 4:
                 return resource.decoded_data
@@ -1073,9 +1085,13 @@ class XdwPage:
         compressed LZH strips. The pixel rows are top-down despite the
         positive height in the embedded BITMAPINFOHEADER.
         """
-        resource = self.main_resource
-        if resource.resource_type != 7:
+        if (
+            self._inline_content is not None
+            or not self.resources
+            or self.resources[0].resource_type != 7
+        ):
             return None
+        resource = self.resources[0]
         data = resource.encoded_data
         offset = resource.field_int(0x81)
         if data is None or offset is None or len(data) < 40:
@@ -1202,7 +1218,11 @@ class XdwPage:
         if (None in types and types[-1] == 7                      # embedded fonts (oracle F2/F3)
                 and [t for t in types if t not in (None, "JPEG")] == [4, 7]):
             return True
-        return self._inline_content is not None and types in {(7,), ()}
+        return (
+            self._inline_content is not None
+            and self._inline_content.resource_type == 4
+            and types in {(7,), ()}
+        )
 
     @cached_property
     def image_status(self) -> str:
@@ -1836,6 +1856,28 @@ def _page_pattern_end(resources: Sequence[XdwResource], cursor: int) -> int | No
     return None
 
 
+def _type1_wmf_is_valid(resource: XdwResource) -> bool:
+    """Validate an observed type-1 Windows 3.0 WMF page resource."""
+
+    if (
+        resource.resource_type != 1
+        or resource.encoded_data is None
+        or resource.field_int(0x81) is None
+    ):
+        return False
+    try:
+        wmf = resource.decoded_data
+    except XdwLimitError:
+        raise
+    except XdwFormatError:
+        return False
+    return (
+        wmf is not None
+        and len(wmf) >= 18
+        and wmf[:6] in (b"\x01\x00\x09\x00\x00\x03", b"\x02\x00\x09\x00\x00\x03")
+    )
+
+
 def _type5_jpeg_payload(resource: XdwResource) -> bytes | None:
     """Return a validated type-5 JPEG, removing only zero end padding."""
 
@@ -1948,14 +1990,13 @@ def _group_metadata_pages(resources, generation_index, metadata, legacy_layout=F
                 kind = unsigned_be(content_record, fields[0x80])
             except (KeyError, XdwFormatError):
                 continue
-            if (tag, kind) not in ((b'\x87', 4), (b'\x9f\x3a', 7)):
+            if (tag, kind) not in ((b'\x87', 1), (b'\x87', 4), (b'\x9f\x3a', 7)):
                 continue
             # This is an actual metadata field, not a fabricated file resource.
             payload = TlvField(start, tag[0], pos - start, end - pos)
             inline[tag] = XdwResource(content_record, payload, 0, 0, payload, fields, kind, False)
         if b'\x87' in inline:
             content = inline[b'\x87']
-            emf = content.decoded_data
             # The preview is a type-7 resource, or (one page of the official SDK
             # manual XDWAPI.xdw) inline in field 9F 3A as well, leaving the page
             # without any directory resource.
@@ -1964,9 +2005,22 @@ def _group_metadata_pages(resources, generation_index, metadata, legacy_layout=F
             preview_ok = ((len(layout) == 1 and layout[0].resource_type == 7)
                           or (not layout and (inline_preview is None
                                               or inline_preview._dib_dimensions is not None)))
-            if (not preview_ok or emf is None
-                    or len(emf) < 88 or emf[:4] != b'\x01\x00\x00\x00'
-                    or emf[40:44] != b' EMF'):
+            if content.resource_type == 4:
+                emf = content.decoded_data
+                content_ok = (
+                    emf is not None
+                    and len(emf) >= 88
+                    and emf[:4] == b'\x01\x00\x00\x00'
+                    and emf[40:44] == b' EMF'
+                )
+            else:
+                content_ok = (
+                    len(layout) == 1
+                    and layout[0].resource_type == 7
+                    and layout[0]._dib_dimensions is not None
+                    and _type1_wmf_is_valid(content)
+                )
+            if not preview_ok or not content_ok:
                 raise XdwUnsupportedLayoutError('unknown inline application-page layout')
             pages.append(XdwPage(len(pages), generation_index, tuple(core),
                 auxiliary_resources=tuple(resources[i] for i in sorted(refs - core_refs)),
@@ -1999,6 +2053,30 @@ def _group_metadata_pages(resources, generation_index, metadata, legacy_layout=F
                      (core[1].resource_type == 7 and core[1]._dib_dimensions is not None)))
         )
         if legacy_image:
+            pages.append(XdwPage(len(pages), generation_index, tuple(core),
+                auxiliary_resources=tuple(resources[i] for i in sorted(refs - core_refs))))
+            assigned.update(refs)
+            continue
+        # Read-only legacy application/object layouts observed in public v7
+        # documents: type-1 WMF (+ optional JPEGs) + type-7 preview, or one or
+        # more JPEGs + type-7 preview with no vector layer.
+        read_only_legacy = (
+            (
+                len(core) >= 2
+                and core[0].resource_type == 1
+                and all(r.is_jpeg for r in core[1:-1])
+                and core[-1].resource_type == 7
+                and core[-1]._dib_dimensions is not None
+                and _type1_wmf_is_valid(core[0])
+            )
+            or (
+                len(core) >= 2
+                and all(r.is_jpeg for r in core[:-1])
+                and core[-1].resource_type == 7
+                and core[-1]._dib_dimensions is not None
+            )
+        )
+        if read_only_legacy:
             pages.append(XdwPage(len(pages), generation_index, tuple(core),
                 auxiliary_resources=tuple(resources[i] for i in sorted(refs - core_refs))))
             assigned.update(refs)
