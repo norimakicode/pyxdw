@@ -34,6 +34,12 @@
   differs while decoding to the same data.
 - The official writer leaves uninitialised padding in rotated text records; pyxdw
   writes zeros there, so those bytes differ.
+- WMF pages (`1+7`, `1+JPEG*+7`, inline WMF `tag 0x87`, including documents
+  mixing EMF type 4 and WMF type 1) and multi-JPEG pages without a vector layer
+  (`JPEG*+7`) are supported for reading only (`info`, `inventory`, preview BMP,
+  embedded JPEG extraction). WMF rendering/text extraction is not implemented,
+  and any write, compact, or rotation operation on a document containing these
+  layouts raises `XdwUnsupportedFeatureError`.
 - Encrypted, signed and binder documents are not supported.
 - For documents with attached original files, only annotation removal on a page is
   supported, and it must be saved with `compact=False`. This path was checked with
@@ -42,8 +48,8 @@
   attachment-bearing input, no-op saves and annotation removal
   with `compact=False` preserved both original files in XDWAPI and Viewer 9.0.11
   checks. Default/compact writes were refused before creating an output file.
-- Automated cross-platform CI has not yet been established; the write paths
-  described above include Windows XDWAPI and Viewer checks.
+- Automated Linux CI (Python 3.10–3.13) runs the offline test suite in normal
+  and `-O` modes; Windows XDWAPI and Viewer checks remain manual.
 - Decoding is bounded by `XdwLimits` (pass `XdwReader(path, limits=XdwLimits(...))`).
   Defaults: 64 MiB per LZH stream, 16 MiB for metadata and for an annotation
   appearance, 512 MiB and 65,535 pixels per side for an image, and 1 GiB of LZH

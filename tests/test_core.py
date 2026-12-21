@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import random
+import re
 import unittest
 
 import pyxdw
@@ -18,10 +20,33 @@ class CoreTest(unittest.TestCase):
         for name in ("XdwReader", "XdwWriter", "XdwPage", "XdwAnnotation", "XdwError"):
             self.assertTrue(hasattr(pyxdw, name), name)
 
+    def test_version_matches_pyproject(self):
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        if not pyproject.is_file():
+            self.skipTest("pyproject.toml not present alongside tests")
+        raw = pyproject.read_text(encoding="utf-8")
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', raw)
+            self.assertIsNotNone(match)
+            declared = match.group(1)
+        else:
+            declared = tomllib.loads(raw)["project"]["version"]
+        self.assertEqual(pyxdw.__version__, declared)
+
     def test_lzh_round_trip(self):
         generator = random.Random(0)
-        samples = [b"", b"a", b"abcabcabcabc" * 50, bytes(generator.randrange(256) for _ in range(5000)),
-                   ("DocuWorks XDW テスト " * 40).encode("utf-8")]
+        samples = [
+            b"",
+            b"a",
+            b"A" * 1000,
+            b"AB" * 500,
+            b"XYZ" * 400,
+            b"abcabcabcabc" * 50,
+            bytes(generator.randrange(256) for _ in range(5000)),
+            ("DocuWorks XDW テスト " * 40).encode("utf-8"),
+        ]
         for data in samples:
             with self.subTest(size=len(data)):
                 self.assertEqual(decompress_lzh(compress_lzh(data), len(data)), data)

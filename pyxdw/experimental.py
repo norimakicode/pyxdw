@@ -61,7 +61,27 @@ def _coerce_reader(source: ReaderInput) -> XdwReader:
     return source if isinstance(source, XdwReader) else XdwReader(source)
 
 
+def _is_read_only_page_layout(page: XdwPage) -> bool:
+    """Return True for layouts recognized for reading only (not verified for writing)."""
+    if page._inline_content is not None:
+        return page._inline_content.resource_type == 1
+    types = page.resource_types
+    if not types:
+        return False
+    if types[0] == 1:
+        return True
+    return len(types) >= 2 and all(t == "JPEG" for t in types[:-1]) and types[-1] == 7
+
+
+def _check_read_only_layouts(reader: XdwReader) -> None:
+    if any(_is_read_only_page_layout(page) for page in reader.pages):
+        raise XdwUnsupportedFeatureError(
+            "editing documents with read-only WMF or JPEG*+7 page layouts is not verified"
+        )
+
+
 def _check_edit_supported(reader: XdwReader) -> None:
+    _check_read_only_layouts(reader)
     metadata = reader.current_generation.metadata
     if metadata is not None and len(page_blocks(metadata, reader.page_count)[2]) != 3:
         raise XdwUnsupportedFeatureError('editing documents with original-data trailers is not verified')
@@ -69,6 +89,7 @@ def _check_edit_supported(reader: XdwReader) -> None:
 
 def _check_annotation_removal_supported(reader: XdwReader) -> None:
     """Allow annotation removal with only original-data records we can read."""
+    _check_read_only_layouts(reader)
     metadata = reader.current_generation.metadata
     if metadata is None:
         return
@@ -1193,6 +1214,7 @@ def delete_pages_bytes(reader: XdwReader, page_indices: Sequence[int]) -> bytes:
     the same interoperability limitation.  Deleting every page is rejected
     because no zero-page XDW sample has been observed.
     """
+    _check_read_only_layouts(reader)
     deleted = _validated_indices(reader, page_indices, allow_empty=True)
     if not deleted:
         return reader._data
@@ -1427,6 +1449,7 @@ class XdwWriter:
         """Return a reader whose natural page order equals the writer state."""
 
         reader = self._require_reader()
+        _check_read_only_layouts(reader)
         if not self._page_indices:
             raise ValueError("an XDW writer cannot contain zero pages")
         if self._page_indices == list(range(reader.page_count)):
@@ -1734,6 +1757,7 @@ class XdwWriter:
         also remain append-only.
         """
         reader = self._require_reader()
+        _check_read_only_layouts(reader)
         if not self._page_indices:
             raise ValueError("an XDW writer cannot contain zero pages")
         indices = tuple(self._page_indices)

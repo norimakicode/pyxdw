@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 import time
 import tracemalloc
 import unittest
 
-from pyxdw import XdwError, XdwFormatError, XdwLimitError, XdwLimits
+from pyxdw import (
+    ROTATION_UNSUPPORTED,
+    ROTATION_VERIFIED,
+    XdwError,
+    XdwFormatError,
+    XdwLimitError,
+    XdwLimits,
+    XdwPage,
+)
 from pyxdw import annotation_text as at
 from pyxdw.annotation_templates import TEXT_ANNOTATION
 from pyxdw.lzh import LzhDecodeError, compress_lzh, decompress_lzh
@@ -95,6 +104,21 @@ class DecoderLimitTest(unittest.TestCase):
     def test_unlimited_decoding_must_be_explicit(self):
         output = decompress_lzh(bomb(1), max_output=None)
         self.assertEqual(len(output), 1 + 0xFFFF * 256)
+        self.assertEqual(output, b"A" * len(output))
+
+    def test_constant_block_edge_cases(self):
+        # Constant distance-0 match on empty output must remain LzhDecodeError.
+        empty_match = _bits(_block(4, 256) + [(0, 16)])
+        with self.assertRaises(LzhDecodeError):
+            decompress_lzh(empty_match)
+        # Constant literal block respects max_output and declared size.
+        literal_block = _bits(_block(100, ord("Z")) + [(0, 16)])
+        self.assertEqual(decompress_lzh(literal_block, 100), b"Z" * 100)
+        with self.assertRaises(XdwLimitError) as caught:
+            decompress_lzh(literal_block, max_output=50)
+        self.assertEqual(caught.exception.limit_name, "max_output")
+        with self.assertRaises(LzhDecodeError):
+            decompress_lzh(literal_block, 50)
 
     def test_declared_size_mismatch_stays_a_format_error(self):
         packed = compress_lzh(b"abc" * 100)
@@ -145,6 +169,38 @@ class LimitsConfigTest(unittest.TestCase):
             XdwLimits().max_metadata = 1
 
 
+def without_cache_tag(content: bytes, drop_tag: bytes) -> bytes:
+    """Remove *drop_tag* from the appearance cache (0x87) of a content record."""
+    outer = decode_field(content, 0, len(content))
+    body = at._fields(content[outer.value_offset:outer.end_offset])
+    tags = [t for t, _ in body]
+    cache = [item for item in at._fields(body[tags.index(b"\x87")][1]) if item[0] != drop_tag]
+    body[tags.index(b"\x87")][1] = at._join(cache)
+    return content[:1] + encode_length(len(at._join(body))) + at._join(body)
+
+
+def without_body_tag(content: bytes, drop_tag: bytes) -> bytes:
+    """Remove *drop_tag* from the top-level body of an annotation content record."""
+    outer = decode_field(content, 0, len(content))
+    body = [item for item in at._fields(content[outer.value_offset:outer.end_offset]) if item[0] != drop_tag]
+    return content[:1] + encode_length(len(at._join(body))) + at._join(body)
+
+
+def _annotated_page(first: bytes, content: bytes) -> XdwPage:
+    resources = tuple(
+        SimpleNamespace(resource_type=value, is_jpeg=False, _data=SimpleNamespace(budget=None))
+        for value in (5, 7)
+    )
+    page = XdwPage(
+        index=0,
+        generation_index=0,
+        resources=resources,
+        _metadata_records=(b"kind2", b"kind3", first, content),
+    )
+    page.__dict__["annotations"] = (SimpleNamespace(),)
+    return page
+
+
 class AnnotationDecodeTest(unittest.TestCase):
     def test_corrupt_appearance_is_a_format_error(self):
         first, content = TEXT_ANNOTATION
@@ -171,6 +227,44 @@ class AnnotationDecodeTest(unittest.TestCase):
         self.assertNotEqual(stripped, first)
         with self.assertRaises(XdwFormatError):
             at.rotate_annotation_group([stripped, content], 90, 2100, 2970)
+
+    def test_missing_appearance_lzh_fields_are_format_errors(self):
+        first, content = TEXT_ANNOTATION
+        for drop_tag in (b"\x86", b"\x81"):
+            broken = [first, without_cache_tag(content, drop_tag)]
+            with self.subTest(drop_tag=drop_tag.hex()):
+                for call in (
+                    lambda: at.annotation_rotates_with_page(broken),
+                    lambda: at.rewrite_text_annotation(broken, "Changed"),
+                    lambda: at.rotate_annotation_group(broken, 90, 2100, 2970),
+                ):
+                    with self.assertRaises(XdwFormatError) as caught:
+                        call()
+                    self.assertNotIsInstance(caught.exception, XdwLimitError)
+
+        no_cache = [first, without_body_tag(content, b"\x87")]
+        self.assertFalse(at.annotation_rotates_with_page(no_cache))
+        with self.assertRaises(XdwFormatError):
+            at.rotate_annotation_group(no_cache, 90, 2100, 2970)
+
+    def test_rotation_support_handles_corrupt_and_incomplete_appearance(self):
+        first, content = TEXT_ANNOTATION
+        self.assertEqual(_annotated_page(first, content).rotation_support, ROTATION_VERIFIED)
+        for label, bad_content in (
+            ("corrupt_lzh", with_cache(content, b"\xff" * 40, 3552)),
+            ("missing_86", without_cache_tag(content, b"\x86")),
+            ("missing_81", without_cache_tag(content, b"\x81")),
+            ("missing_87", without_body_tag(content, b"\x87")),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(
+                    _annotated_page(first, bad_content).rotation_support,
+                    ROTATION_UNSUPPORTED,
+                )
+
+        huge = with_cache(content, bomb(2), 1 << 40)
+        with self.assertRaises(XdwLimitError):
+            _ = _annotated_page(first, huge).rotation_support
 
 
 if __name__ == "__main__":

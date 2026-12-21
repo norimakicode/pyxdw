@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0
+
+- Read-only support for legacy Windows 3.0 WMF pages (`1+7`, `1+JPEG*+7`,
+  inline WMF `tag 0x87`, including documents mixing EMF type 4 and WMF type 1)
+  and multi-JPEG pages without a vector layer (`JPEG*+7` with a type-7 DIB
+  preview). Metadata inspection, `inventory`, preview BMP extraction, and
+  embedded JPEG extraction are supported; editing, compacting, and rotation on
+  documents containing these layouts remain fail-closed
+  (`XdwUnsupportedFeatureError`).
+- Close remaining audit S-2 gaps: missing annotation appearance cache tags
+  (`0x86`, `0x81`, `0x87`) now raise `XdwFormatError` instead of raw
+  `KeyError`/`ValueError`, and `XdwPage.rotation_support` treats corrupt or
+  incomplete appearances as `ROTATION_UNSUPPORTED` while preserving
+  `XdwLimitError`.
+- Optimize pure-Python LZH match decoding with slice/run-length
+  `bytearray.extend` and constant-tree block fast paths, fixing slow decode
+  limit stops on Linux / Python 3.11.
+- Sync `pyxdw.__version__` with `pyproject.toml` and add a regression check.
+- Add Linux GitHub Actions CI covering Python 3.10–3.13 in normal and `-O`
+  modes.
+
 ## 0.5.0
 
 First tagged public release.

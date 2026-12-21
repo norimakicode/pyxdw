@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from .errors import XdwFormatError, XdwLimitError, XdwUnsupportedFeatureError
 
 DEFAULT_MAX_OUTPUT = 64 << 20
+_SINGLE_BYTES = tuple(bytes((i,)) for i in range(256))
 
 
 class LzhDecodeError(XdwFormatError, ValueError):
@@ -236,8 +237,11 @@ def decompress_lzh(
 
     reader = _BitReader(data)
     output = bytearray()
+    output_append = output.append
+    output_extend = output.extend
+    read_bits = reader.read
     while True:
-        block_symbols = reader.read(16)
+        block_symbols = read_bits(16)
         if block_symbols == 0:
             break
 
@@ -246,30 +250,52 @@ def decompress_lzh(
         position_tree = _read_auxiliary_tree(
             reader, dictionary_bits + 1, 4, None
         )
-
-        for _ in range(block_symbols):
-            symbol = main_tree.decode(reader)
-            if symbol <= 0xFF:
-                if bound is not None and len(output) >= bound:
-                    raise overflow(len(output) + 1)
-                output.append(symbol)
-            else:
-                match_length = symbol - 253
-                position_symbol = position_tree.decode(reader)
-                if position_symbol == 0:
-                    distance = 0
+        main_const = main_tree._constant
+        pos_const = position_tree._constant
+        if main_const is not None and main_const <= 0xFF:
+            if bound is not None and len(output) + block_symbols > bound:
+                raise overflow(len(output) + block_symbols)
+            output_extend(_SINGLE_BYTES[main_const] * block_symbols)
+        elif main_const is not None and pos_const == 0:
+            if not output:
+                raise LzhDecodeError("match points before decoded data")
+            total_bytes = block_symbols * (main_const - 253)
+            if bound is not None and len(output) + total_bytes > bound:
+                raise overflow(len(output) + total_bytes)
+            output_extend(_SINGLE_BYTES[output[-1]] * total_bytes)
+        else:
+            main_decode = main_tree.decode
+            pos_decode = position_tree.decode
+            for _ in range(block_symbols):
+                symbol = main_decode(reader)
+                if symbol <= 0xFF:
+                    if bound is not None and len(output) >= bound:
+                        raise overflow(len(output) + 1)
+                    output_append(symbol)
                 else:
-                    distance = (1 << (position_symbol - 1)) + reader.read(
-                        position_symbol - 1
-                    )
-                source = len(output) - distance - 1
-                if source < 0:
-                    raise LzhDecodeError("match points before decoded data")
-                if bound is not None and len(output) + match_length > bound:
-                    raise overflow(len(output) + match_length)
-                for _ in range(match_length):
-                    output.append(output[source])
-                    source += 1
+                    match_length = symbol - 253
+                    position_symbol = pos_decode(reader)
+                    if position_symbol == 0:
+                        distance = 0
+                    else:
+                        distance = (1 << (position_symbol - 1)) + read_bits(
+                            position_symbol - 1
+                        )
+                    out_len = len(output)
+                    source = out_len - distance - 1
+                    if source < 0:
+                        raise LzhDecodeError("match points before decoded data")
+                    if bound is not None and out_len + match_length > bound:
+                        raise overflow(out_len + match_length)
+                    step = distance + 1
+                    if step >= match_length:
+                        output_extend(output[source : source + match_length])
+                    elif step == 1:
+                        output_extend(_SINGLE_BYTES[output[source]] * match_length)
+                    else:
+                        chunk = bytes(output[source:])
+                        full, rem = divmod(match_length, step)
+                        output_extend(chunk * full + chunk[:rem])
 
         # XDW supplies the exact decoded length in its outer resource.  Its raw
         # streams may end immediately after the last block rather than carrying

@@ -1,0 +1,122 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline unit tests (normal and -O)
+        run: |
+          python -m unittest discover -s tests
+          python -O -m unittest discover -s tests
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          import pyxdw
+
+          declared = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          assert pyxdw.__version__ == declared, (pyxdw.__version__, declared)
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = f"v{declared}"
+          assert tag == expected, f"Tag {tag!r} does not match pyproject.toml version {expected!r}"
+          print(f"Tag {tag} matches package version {declared}")
+          PY
+
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          twine check dist/*
+
+      - name: Audit wheel and sdist contents
+        run: |
+          python - <<'PY'
+          import re, tarfile, zipfile
+          from pathlib import Path
+
+          forbidden = re.compile(
+              r"(?i)(\.(xdw|xbd|xct|tif|tiff|pdf|dll|exe)$"
+              r"|(^|/)testdata/|(^|/)notes/|(^|/)Claude-HANDOFF/"
+              r"|(^|/)output/|(^|/)publication/|(^|/)dwsdk)"
+          )
+          dist = Path("dist")
+          wheels = list(dist.glob("*.whl"))
+          sdists = list(dist.glob("*.tar.gz"))
+          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists)
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              for name in zf.namelist():
+                  assert not forbidden.search(name), f"Forbidden entry in wheel: {name}"
+              print(f"Wheel audit OK ({len(zf.namelist())} entries)")
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              members = [m.name for m in tf.getmembers() if m.isfile()]
+              for name in members:
+                  assert not forbidden.search(name), f"Forbidden entry in sdist: {name}"
+              print(f"Sdist audit OK ({len(members)} files)")
+          PY
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+  publish-testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/pyxdw
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+      - name: Publish to TestPyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pyxdw
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1

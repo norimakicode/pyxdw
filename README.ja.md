@@ -10,17 +10,17 @@ English: [README.md](README.md)
 
 ## 状況
 
-アルファ版（0.5.0）。[docs/validation.md](docs/validation.md) に挙げたケースについて、公式 DocuWorks API 9.0.11 の出力とバイト単位で照合済みです。
-動作確認は macOS（arm64）+ Python 3.14 のみで、Linux・Windows は未確認です。
+アルファ版（0.6.0）。[docs/validation.md](docs/validation.md) に挙げたケースについて、公式 DocuWorks API 9.0.11 の出力とバイト単位で照合済みです。
+macOS（arm64）および Linux CI（Python 3.10〜3.13）で自動テストを実行しており、Windows の公式 DocuWorks API / Viewer 確認は手動で行っています。
 
 ## インストール
 
 ```bash
-pip install git+https://github.com/norimakicode/pyxdw.git
+pip install pyxdw
 ```
 
-PyPIでは配布していません。上記のコマンドでGitHubからインストールするか、
-ローカルのチェックアウトで `python -m pip install .` を使います。
+GitHub からの直接インストール（`pip install git+https://github.com/norimakicode/pyxdw.git`）や、
+ローカルのチェックアウトでの `python -m pip install .` も利用できます。
 
 ## 使い方
 
@@ -60,11 +60,11 @@ with XdwWriter() as writer:
 
 ## 機能
 
-- 読み取り: ページ数・サイズ・回転・文書属性・アノテーションとその文字列・ページ画像
+- 読み取り: ページ数・サイズ・回転・文書属性・アノテーションとその文字列・ページ画像（読み取り専用の WMF `1+7`・`1+JPEG*+7`・インライン WMF および `JPEG*+7` ページを含む）
 - CLIでの確認: `info --json/--properties`、フォルダ単位の `inventory` CSV、1始まりのページ指定
 - CLIでの画像抽出: 通常は保存時のTIFF/BMP、指定時はG3/G4 FAXページを正立PNGで出力（Pillowが必要）
 - 出力の安全性: 単一XDWは一時ファイルから置き換え、`extract`・`split` は新規フォルダをまとめて公開
-- ページ編集: コピー・並べ替え・削除・挿入・文書の結合・回転（検証済みのページ構成のみ）
+- ページ編集: コピー・並べ替え・削除・挿入・文書の結合・回転（検証済みのページ構成のみ。読み取り専用の WMF・`JPEG*+7` ページは編集・回転を拒否）
 - アノテーション: テキスト・付箋・矩形の追加、移動、文字列変更、削除（𠮷や絵文字など BMP 外の文字は非対応。回転したテキスト注釈は検証済みの90°・180°・270°の一行文字列変更に対応。回転注釈のフォントサイズ変更は非対応）
 - 文書属性: タイトル・ユーザー定義属性
 - 非対応: 暗号化・署名付き文書、バインダー（`.xbd`）、描画（レンダリング）、OCR
